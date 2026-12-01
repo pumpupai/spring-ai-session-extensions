@@ -28,9 +28,9 @@ import org.springframework.util.Assert;
  * {@link Answer} comes in its own event when the turn resumes
  * ({@link TurnService#resume}).
  * <p>
- * The question goes from the turn to the outside and waits for an answer. An
- * {@link TurnEventTypes#INTERRUPT} goes the other way, from the outside into the turn,
- * and waits for nothing. The two are different events for that reason.
+ * The question goes from the turn to the outside and waits for an answer. A
+ * {@link TurnEventTypes#STOP} goes the other way, from the outside into the turn, and
+ * waits for nothing. The two are different events for that reason.
  *
  * @param kind what sort of question it is, so a reader knows how to show it and what
  * answers it: {@link #KIND_TOOL_CONFIRMATION}, or a harness's own name
