@@ -22,11 +22,15 @@ import java.util.Set;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.session.EventFilter;
+import org.springframework.ai.session.EventType;
 import org.springframework.ai.session.Session;
 import org.springframework.ai.session.SessionAttributes;
+import org.springframework.ai.session.SessionEvent;
 import org.springframework.ai.session.SessionRepository;
+import org.springframework.ai.session.compaction.CompactionBoundary;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 
@@ -91,6 +95,49 @@ class MongoSplitSessionRepositoryIT extends AbstractMongoSessionRepositoryIT {
 		assertThat(template().find(Query.query(where("sessionId").is(session.id())), Document.class, EVENTS))
 			.extracting(event -> event.get("seq"))
 			.isEqualTo(List.of(0L));
+	}
+
+	@Test
+	void activeViewReadsTheEventsANewerBoundaryNamesFromBeforeAnOlderOne() {
+		String id = newSession("user-two-boundaries").id();
+		List.of("e1", "e2", "e3", "e4").forEach(eventId -> appendUser(id, eventId));
+		appendCompaction(id, "b1", List.of(), "s1", List.of("e4"));
+		appendUser(id, "e5");
+		// e1 and e2 come before b1, which names neither
+		appendCompaction(id, "b2", List.of("e1"), "s2", List.of("e2"));
+		appendUser(id, "e6");
+
+		List<SessionEvent> active = this.repository.findEvents(id, EventFilter.active());
+
+		List<SessionEvent> expected = EventFilter.active().apply(this.repository.findEvents(id, EventFilter.all()));
+		assertThat(active).extracting(SessionEvent::getId)
+			.isEqualTo(expected.stream().map(SessionEvent::getId).toList())
+			.contains("e1", "e2", "s2", "e6");
+	}
+
+	private void appendUser(String sessionId, String eventId) {
+		this.repository.appendEvent(
+				SessionEvent.builder().id(eventId).sessionId(sessionId).message(new UserMessage(eventId)).build());
+	}
+
+	private void appendCompaction(String sessionId, String boundaryId, List<String> pinned, String summaryId,
+			List<String> preserved) {
+		CompactionBoundary boundary = new CompactionBoundary(boundaryId, pinned, List.of(summaryId), preserved, 1, 0,
+				"test");
+		SessionEvent boundaryEvent = SessionEvent.builder()
+			.id(boundaryId)
+			.sessionId(sessionId)
+			.type(EventType.COMPACTION)
+			.payload(boundary.toPayload())
+			.build();
+		SessionEvent summary = SessionEvent.builder()
+			.id(summaryId)
+			.sessionId(sessionId)
+			.message(new AssistantMessage("summary"))
+			.metadata(SessionEvent.METADATA_SYNTHETIC, true)
+			.build();
+		long version = this.repository.getEventVersion(sessionId);
+		assertThat(this.repository.appendEvents(sessionId, List.of(boundaryEvent, summary), version)).isTrue();
 	}
 
 	@Test

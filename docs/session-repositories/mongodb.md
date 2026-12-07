@@ -46,6 +46,8 @@ The guarded update plays the part a row lock plays for JDBC.
 Reads run outside any transaction.
 The embedded model reads the session document once and filters its events in the caller.
 The split model reads only the events a filter needs for the active view: the newest `COMPACTION` event, the events after it, and the older events it names.
+It makes those two reads in one transaction, so a compaction that lands between them can't change the view.
+A filter on event types reads only the events of those types, such as the newest boundary that compaction looks up after every turn.
 Any other filter reads the whole log.
 
 Any application instance talks to MongoDB directly.
@@ -82,7 +84,8 @@ The indexes are:
 | `ai_session` | `{index.<name>: 1, createdAt: 1, _id: 1}`, one per indexed attribute | `findByMetadata`, oldest first |
 | `ai_session` | `{expiresAt: 1}` | The expiry sweep |
 | `ai_session_event` | `{sessionId: 1, seq: 1}`, unique | Reading a log in order; no position twice |
-| `ai_session_event` | `{sessionId: 1, eventId: 1}`, unique | Spotting a retried event |
+| `ai_session_event` | `{sessionId: 1, eventId: 1}`, unique | Spotting a retried event; the older events a boundary names |
+| `ai_session_event` | `{sessionId: 1, type: 1, seq: 1}` | The newest boundary; a read by event type |
 
 Event ids are scoped to their session, which the contract tests allow, though the `appendEvent` Javadoc asks for ids unique across sessions.
 
@@ -141,7 +144,7 @@ Call `deleteExpiredSessions(Instant.now())` on a schedule to delete expired sess
 
 - **Atomic writes.** A session is created only once, a retried append is skipped, and `appendEvents` appends its whole batch or nothing.
 - **Consistent reads, embedded.** A read is one document, so it sees the log as it stood at one moment.
-- **Consistent reads, split.** A transaction's events become visible together on a replica set, so a read never sees part of a batch.
+- **Consistent reads, split.** A transaction's events become visible together on a replica set, so a read never sees part of a batch. The active view is read from one snapshot.
 - **Index with the session.** The `index` copy is in the session document, so it changes in the same step as the metadata and is never stale.
 - **Erasure.** `delete` removes the session and its whole log in one step: one document for the embedded model, one transaction for the split model. A session created again with the same id starts with an empty log.
 
@@ -149,7 +152,7 @@ Call `deleteExpiredSessions(Instant.now())` on a schedule to delete expired sess
 
 - **16 MB per session, embedded.** A session's document can't grow past MongoDB's document limit, and an append that would cross it fails with the driver's `BsonMaximumSizeExceededException`. The log keeps the events it had. Each append also rewrites the whole document on disk, so writes get slower as the log grows.
 - **The log only grows.** Compaction appends a summary and never removes older events, so it doesn't bring an embedded session back under the limit.
-- **Whole-log reads.** The embedded model reads the whole log for every filter. The split model reads the whole log for filters other than the active view. `searchEvents` uses the default from `SessionRepository`, which reads the full history and filters it in the caller.
+- **Whole-log reads.** The embedded model reads the whole log for every filter. The split model reads the whole log for filters other than the active view and event types. `searchEvents` uses the default from `SessionRepository`, which reads the full history and filters it in the caller.
 - **Busy sessions, split.** Concurrent appends to one session conflict, and the repository retries a conflict four times, with a short backoff. Past that, the conflict reaches the caller as an exception.
 - **Unknown commit result, split.** If the connection drops while a transaction commits, the driver retries the commit once; if that also fails, the caller gets an exception and the batch may or may not be stored. A retried `appendEvent` is safe, because the store skips an event id it already has.
 - **Sharded clusters, split.** A transaction there can span shards, and a read outside it can see part of a batch. The tests don't cover sharded clusters.
@@ -196,7 +199,7 @@ They don't cover sharded clusters, failover or production latency.
 ## Still open
 
 - A sharded cluster integration test, and a recommended shard key for each collection.
-- Bounded reads for filters other than the active view, and a native `searchEvents`.
+- Bounded reads for filters other than the active view and event types, and a native `searchEvents`.
 - A policy for trimming old events, since compaction doesn't free space.
 - Filling in the index copy for existing sessions when the indexed attributes change.
 - A versioning policy for the data layout.

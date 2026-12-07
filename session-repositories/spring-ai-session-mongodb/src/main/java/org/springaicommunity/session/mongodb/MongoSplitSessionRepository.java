@@ -224,19 +224,27 @@ public final class MongoSplitSessionRepository extends MongoSessionRepositorySup
 
 	/**
 	 * Reads the events the filter needs and hands them to {@link EventFilter#apply}. The
-	 * active view reads only its own events; any other filter reads the whole log.
+	 * active view reads only its own events, from one snapshot; any other filter reads
+	 * the events of its types, or the whole log.
 	 */
 	@Override
 	public List<SessionEvent> findEvents(String sessionId, EventFilter filter) {
 		Assert.hasText(sessionId, "sessionId must not be null or empty");
 		Assert.notNull(filter, "filter must not be null");
-		List<LogEventDoc> docs = filter.activeView() ? findActive(sessionId) : findLog(eventsOf(sessionId));
+		Query query = eventsOf(sessionId);
+		if (filter.eventTypes() != null) {
+			// The window applies after the types, so the query may narrow by them
+			query.addCriteria(where(TYPE).in(filter.eventTypes().stream().map(EventType::name).toList()));
+		}
+		List<LogEventDoc> docs = filter.activeView() ? doInTransaction(status -> findActive(sessionId))
+				: findLog(query);
 		return filter.apply(docs.stream().map(doc -> mkEvent(sessionId, doc.event())).toList());
 	}
 
 	/**
 	 * The newest compaction boundary, the events after it and the older events it names:
-	 * the input {@link CompactionBoundary#project} needs.
+	 * the input {@link CompactionBoundary#project} needs. Run in a transaction, so a
+	 * boundary appended between its two reads can't change the view.
 	 */
 	private List<LogEventDoc> findActive(String sessionId) {
 		Query newest = eventsOf(sessionId).addCriteria(where(TYPE).is(EventType.COMPACTION.name()))
@@ -266,12 +274,15 @@ public final class MongoSplitSessionRepository extends MongoSessionRepositorySup
 
 	/**
 	 * Creates the indexes of the event collection: a seq and an event id are unique per
-	 * session.
+	 * session, and a read by type, the newest boundary for one, is a seek.
 	 */
 	void createEventIndexes() {
 		IndexOperations indexes = this.mongoTemplate.indexOps(this.eventCollection);
 		indexes.createIndex(new Index().on(SESSION_ID, Sort.Direction.ASC).on(SEQ, Sort.Direction.ASC).unique());
 		indexes.createIndex(new Index().on(SESSION_ID, Sort.Direction.ASC).on(EVENT_ID, Sort.Direction.ASC).unique());
+		indexes.createIndex(new Index().on(SESSION_ID, Sort.Direction.ASC)
+			.on(TYPE, Sort.Direction.ASC)
+			.on(SEQ, Sort.Direction.ASC));
 	}
 
 	// --- transactions
